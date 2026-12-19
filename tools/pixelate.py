@@ -21,7 +21,7 @@ CROPS = {
     "keonho":    ("keonho_tt.jpg", 0.48, 0.24, 0.92),
     "pond":      ("pond.jpg",      0.51, 0.18, 0.72),
     "phuwin":    ("phuwin.jpg",    0.49, 0.30, 0.82),
-    "cake_photo":("cake_photo.jpg", 0.50, 0.50, 1.00),
+    "cake_photo":("cake_photo.png", 0.50, 0.50, 1.00),
 }
 
 def crop(im, cx, cy, size):
