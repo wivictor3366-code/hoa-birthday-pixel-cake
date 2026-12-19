@@ -7,8 +7,9 @@ import james from "./assets/james.png";
 import juhoon from "./assets/juhoon.png";
 import seonghyeon from "./assets/seonghyeon.png";
 import keonho from "./assets/keonho.png";
+import cakePhoto from "./assets/cake_photo.png";
 
-// release order of the portrait balloons
+// Release order of the idol portrait balloons
 const PORTRAITS = [pond, phuwin, martin, james, juhoon, seonghyeon, keonho];
 
 const load = (src: string) =>
@@ -25,9 +26,11 @@ export default function App() {
   useEffect(() => {
     let show: Show | null = null;
     let dead = false;
-    Promise.all(PORTRAITS.map(load)).then((imgs) => {
+    Promise.all([...PORTRAITS.map(load), load(cakePhoto)]).then((imgs) => {
       if (dead || !ref.current) return;
-      show = new Show(ref.current, imgs);
+      const featuredCakeImg = imgs[imgs.length - 1];
+      const balloonImgs = imgs.slice(0, PORTRAITS.length);
+      show = new Show(ref.current, balloonImgs, featuredCakeImg);
       show.start();
     });
     return () => {
@@ -37,10 +40,13 @@ export default function App() {
   }, []);
 
   return (
-    <canvas
-      ref={ref}
-      className="fixed inset-0 block h-full w-full cursor-pointer touch-none select-none bg-[#110a2e]"
-      style={{ imageRendering: "pixelated" }}
-    />
+    <main className="fixed inset-0 h-full w-full overflow-hidden bg-[#110a2e]">
+      <canvas
+        ref={ref}
+        data-testid="birthday-canvas"
+        aria-label="Animated pixel-art birthday cake for Hoa with portrait medallion and idol balloons. Click or tap for confetti and hearts."
+        className="fixed inset-0 block h-full w-full cursor-pointer touch-none select-none bg-[#110a2e]"
+      />
+    </main>
   );
 }

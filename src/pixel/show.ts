@@ -14,6 +14,28 @@ import {
   bake,
   tint,
 } from "./sprites";
+import {
+  BAL_GAP,
+  CAKE_TIERS,
+  CANDLE_BASE_Y,
+  CANDLE_HEIGHT,
+  FLAME_TOP_Y,
+  LIGHT_GAP,
+  PHOTO_FRAME,
+  PHOTO_INNER,
+  PLATE_W,
+  T_BAL,
+  T_BOOM,
+  T_CANDLE,
+  T_DECOR,
+  T_END,
+  T_FROST,
+  T_LIGHT,
+  T_TIER,
+  VIDEO_DURATION,
+  computeLayout,
+  type Layout,
+} from "./layout";
 
 /* ------------------------------------------------------------------ */
 /*  helpers                                                            */
@@ -37,25 +59,12 @@ const bounce = (p: number) => {
   if (p < 2.5 / d1) return n1 * (p -= 2.25 / d1) * p + 0.9375;
   return n1 * (p -= 2.625 / d1) * p + 0.984375;
 };
-// deterministic random
+
+// deterministic PRNG
 const rng = (seed: number) => () => {
   seed = (seed * 1664525 + 1013904223) % 4294967296;
   return seed / 4294967296;
 };
-
-/* ------------------------------------------------------------------ */
-/*  timeline (seconds)                                                 */
-/* ------------------------------------------------------------------ */
-const T_TIER = [0.8, 1.5, 2.2];
-const T_FROST = 3.2;
-const T_DECOR = 4.0;
-const T_CANDLE = 5.0;
-const T_LIGHT = 7.4; // the long dark wait ends here
-const LIGHT_GAP = 0.6;
-const T_BOOM = 12.2; // celebration!
-const T_BAL = 12.8;
-const BAL_GAP = 0.5;
-const T_END = 18.6; // replay icon shows up
 
 const CONFETTI = ["#ff5d8f", "#ffb703", "#7ae582", "#4cc9f0", "#b388ff", "#ff9f7a", "#ffffff", "#ffd6e8"];
 const RAINBOW = ["#ff5d8f", "#ffb703", "#7ae582", "#4cc9f0", "#b388ff"];
@@ -85,25 +94,30 @@ interface Particle {
   front: boolean;
 }
 
-interface Layout {
-  portrait: boolean;
-  u: number;
-  cx: number;
-  base: number;
-  oy: number;
-  spots: { x: number; y: number }[];
+export interface CaptureController {
+  isReady: () => boolean;
+  getDuration: () => number;
+  reset: () => void;
+  step: (dt: number) => number;
+  seek: (targetTime: number, fps?: number) => number;
+}
+
+declare global {
+  interface Window {
+    __birthdayShow?: CaptureController;
+  }
 }
 
 export class Show {
   private ctx: CanvasRenderingContext2D;
   private sprites: HTMLCanvasElement[];
+  private cakePhoto: HTMLImageElement;
   private raf = 0;
   private t0 = 0;
   private last = 0;
   private prevT = -1;
   private vw = 640;
   private vh = 360;
-  private s = 2;
   private L!: Layout;
   private parts: Particle[] = [];
   private flash = 0;
@@ -117,13 +131,25 @@ export class Show {
   private stars: { x: number; y: number; ph: number; big: boolean }[] = [];
   private t = 0;
   private ended = false;
+  private phase = "";
+  private rand = rng(2026);
+  private captureMode = false;
 
-  constructor(private canvas: HTMLCanvasElement, portraits: HTMLImageElement[]) {
+  constructor(
+    private canvas: HTMLCanvasElement,
+    portraits: HTMLImageElement[],
+    cakePhoto: HTMLImageElement,
+  ) {
     this.ctx = canvas.getContext("2d")!;
+    this.cakePhoto = cakePhoto;
     this.sprites = portraits.map((img, i) => this.makeBalloon(img, RING[i % RING.length]));
     this.wig = portraits.map(() => 0);
     const r = rng(7);
-    for (let i = 0; i < 90; i++) this.stars.push({ x: r(), y: r() * 0.7, ph: r() * 6.28, big: r() > 0.85 });
+    for (let i = 0; i < 90; i++) {
+      this.stars.push({ x: r(), y: r() * 0.7, ph: r() * 6.28, big: r() > 0.85 });
+    }
+    const params = new URLSearchParams(window.location.search);
+    this.captureMode = params.get("capture") === "1";
   }
 
   /* ------------------------------ life-cycle ----------------------- */
@@ -134,17 +160,72 @@ export class Show {
     this.canvas.addEventListener("pointerdown", this.onDown);
     window.addEventListener("pointermove", this.onMove);
     window.addEventListener("pointerup", this.onUp);
+
+    window.__birthdayShow = {
+      isReady: () => true,
+      getDuration: () => VIDEO_DURATION,
+      reset: () => {
+        this.resize();
+        this.restart();
+        this.draw(0);
+      },
+      step: (dt: number) => {
+        const nextT = Math.max(0, this.t + dt);
+        this.t = nextT;
+        this.update(dt, nextT);
+        this.draw(nextT);
+        this.prevT = nextT;
+        return nextT;
+      },
+      seek: (targetTime: number, fps = 30) => {
+        this.resize();
+        this.restart();
+        const dt = 1 / fps;
+        const steps = Math.max(0, Math.round(targetTime * fps));
+        if (steps === 0) {
+          this.draw(0);
+          return 0;
+        }
+        for (let i = 1; i <= steps; i++) {
+          const curT = i * dt;
+          this.t = curT;
+          this.update(dt, curT);
+          this.prevT = curT;
+        }
+        this.draw(this.t);
+        return this.t;
+      },
+    };
+
+    if (this.captureMode) {
+      this.draw(0);
+      return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const startAt = Number(params.get("t"));
+    if (!Number.isNaN(startAt) && startAt > 0) {
+      window.__birthdayShow.seek(startAt, 30);
+      this.t0 = performance.now() - startAt * 1000;
+      this.last = performance.now();
+    }
+
     this.raf = requestAnimationFrame(this.frame);
   }
+
   stop() {
     cancelAnimationFrame(this.raf);
     window.removeEventListener("resize", this.onResize);
     this.canvas.removeEventListener("pointerdown", this.onDown);
     window.removeEventListener("pointermove", this.onMove);
     window.removeEventListener("pointerup", this.onUp);
+    delete window.__birthdayShow;
   }
+
   private restart() {
     this.t0 = performance.now();
+    this.last = this.t0;
+    this.t = 0;
     this.prevT = -1;
     this.parts = [];
     this.flash = 0;
@@ -153,55 +234,42 @@ export class Show {
     this.nextFw = T_BOOM + 0.9;
     this.nextRain = T_BOOM;
     this.ended = false;
+    this.rand = rng(2026);
+    this.setPhase("build");
   }
-  private onResize = () => this.resize();
+
+  private setPhase(next: string) {
+    if (this.phase === next) return;
+    this.phase = next;
+    this.canvas.dataset.phase = next;
+  }
+
+  private onResize = () => {
+    this.resize();
+    if (this.captureMode) this.draw(this.t);
+  };
 
   private resize() {
     const W = window.innerWidth;
     const H = window.innerHeight;
-    const sL = Math.min(W / 700, H / 360);
-    const sP = Math.min(W / 360, H / 640);
-    const portrait = sP > sL;
-    this.s = portrait ? sP : sL;
-    this.vw = Math.ceil(W / this.s);
-    this.vh = Math.ceil(H / this.s);
+    this.L = computeLayout(W, H, this.sprites.length);
+    this.vw = this.L.vw;
+    this.vh = this.L.vh;
     this.canvas.width = this.vw;
     this.canvas.height = this.vh;
     this.canvas.style.width = "100vw";
     this.canvas.style.height = "100vh";
-    const { vw, vh } = this;
-    const cx = Math.round(vw / 2);
-    const spots: { x: number; y: number }[] = [];
-    let u = 1;
-    let base: number;
-    let oy = 0;
-    if (!portrait) {
-      oy = Math.round((vh - 360) / 2);
-      base = oy + 332;
-      const k = Math.min(100, (vw - 120) / 6);
-      for (let i = 0; i < 7; i++) {
-        const a = (i - 3) / 3;
-        spots.push({ x: cx + (i - 3) * k, y: oy + 104 + 64 * a * a + (i % 2 ? 16 : -16) });
-      }
-    } else {
-      u = vh >= 730 ? 1.5 : vh >= 690 ? 1.25 : 1;
-      base = vh - 46;
-      const rows: [number, number[]][] = [
-        [165, [-108, 0, 108]],
-        [265, [-54, 54]],
-        [365, [-80, 80]],
-      ];
-      const shift = Math.max(0, Math.round((base - 150 * u - 30 - 417) * 0.6));
-      rows.forEach(([y, xs]) => xs.forEach((dx) => spots.push({ x: cx + dx, y: y + shift })));
-    }
-    this.L = { portrait, u, cx, base, oy, spots };
   }
 
   /* ------------------------------ input ----------------------------- */
   private toV(e: PointerEvent) {
     const r = this.canvas.getBoundingClientRect();
-    return { x: ((e.clientX - r.left) / r.width) * this.vw, y: ((e.clientY - r.top) / r.height) * this.vh };
+    return {
+      x: ((e.clientX - r.left) / r.width) * this.vw,
+      y: ((e.clientY - r.top) / r.height) * this.vh,
+    };
   }
+
   private onDown = (e: PointerEvent) => {
     const p = this.toV(e);
     this.pointer = { ...p, down: true };
@@ -219,18 +287,35 @@ export class Show {
         return;
       }
     }
+    // cake portrait medallion click
+    const { cx, base, u } = this.L;
+    const fx0 = cx + PHOTO_FRAME.x * u;
+    const fy0 = base + PHOTO_FRAME.y * u;
+    const fw = PHOTO_FRAME.w * u;
+    const fh = PHOTO_FRAME.h * u;
+    if (p.x >= fx0 && p.x <= fx0 + fw && p.y >= fy0 && p.y <= fy0 + fh) {
+      this.beat = 0.85;
+      this.burst(fx0 + fw / 2, fy0 + fh / 2, 26, true, 0.95);
+      return;
+    }
     if (this.t > T_BOOM) this.burst(p.x, p.y, 30, true, 1);
     else this.sparkle(p.x, p.y, 10);
   };
+
   private onMove = (e: PointerEvent) => {
     const p = this.toV(e);
     this.pointer.x = p.x;
     this.pointer.y = p.y;
-    if (this.t > T_BOOM + 0.5 && this.t - this.lastTrail > 0.045 && (e.pointerType === "mouse" || this.pointer.down)) {
+    if (
+      this.t > T_BOOM + 0.5 &&
+      this.t - this.lastTrail > 0.045 &&
+      (e.pointerType === "mouse" || this.pointer.down)
+    ) {
       this.lastTrail = this.t;
       this.sparkle(p.x, p.y, 2);
     }
   };
+
   private onUp = () => {
     this.pointer.down = false;
   };
@@ -239,64 +324,116 @@ export class Show {
   private add(p: Partial<Particle>) {
     if (this.parts.length > 1100) return;
     this.parts.push({
-      x: 0, y: 0, vx: 0, vy: 0, g: 160, drag: 0.5, life: 2, max: 2, kind: "rect",
-      col: "#fff", sz: 3, rot: 0, vr: 0, front: true, ...p,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      g: 160,
+      drag: 0.5,
+      life: 2,
+      max: 2,
+      kind: "rect",
+      col: "#fff",
+      sz: 3,
+      rot: 0,
+      vr: 0,
+      front: true,
+      ...p,
     } as Particle);
     const q = this.parts[this.parts.length - 1];
     q.max = q.life;
   }
+
   private sparkle(x: number, y: number, n: number) {
     for (let i = 0; i < n; i++) {
-      const a = Math.random() * 6.28;
-      const v = 15 + Math.random() * 40;
+      const a = this.rand() * 6.28;
+      const v = 15 + this.rand() * 40;
       this.add({
-        x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 10, g: 30, life: 0.6 + Math.random() * 0.5,
-        kind: "star", sz: 1, col: CONFETTI[(Math.random() * CONFETTI.length) | 0],
+        x,
+        y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v - 10,
+        g: 30,
+        life: 0.6 + this.rand() * 0.5,
+        kind: "star",
+        sz: 1,
+        col: CONFETTI[(this.rand() * CONFETTI.length) | 0],
       });
     }
   }
+
   private burst(x: number, y: number, n: number, hearts: boolean, power: number) {
     const k = this.vh / 360;
     for (let i = 0; i < n; i++) {
-      const a = Math.random() * 6.28;
-      const v = (60 + Math.random() * 140) * power * Math.max(1, k * 0.7);
+      const a = this.rand() * 6.28;
+      const v = (60 + this.rand() * 140) * power * Math.max(1, k * 0.7);
       const kind = hearts && i % 4 === 0 ? "heart" : i % 5 === 1 ? "star" : "rect";
       this.add({
-        x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 70, g: 170, drag: 1.1, life: 1.8 + Math.random() * 1.4,
-        kind, sz: kind === "rect" ? 3 + ((Math.random() * 2) | 0) : 1,
-        col: CONFETTI[(Math.random() * CONFETTI.length) | 0], rot: Math.random() * 6, vr: 6 + Math.random() * 10,
+        x,
+        y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v - 70,
+        g: 170,
+        drag: 1.1,
+        life: 1.8 + this.rand() * 1.4,
+        kind,
+        sz: kind === "rect" ? 3 + ((this.rand() * 2) | 0) : 1,
+        col: CONFETTI[(this.rand() * CONFETTI.length) | 0],
+        rot: this.rand() * 6,
+        vr: 6 + this.rand() * 10,
       });
     }
   }
+
   private cannons() {
     const k = Math.max(1, this.vh / 360);
     for (const side of [0, 1]) {
       for (let i = 0; i < 110; i++) {
-        const a = side ? Math.PI * (0.64 + Math.random() * 0.2) : Math.PI * (0.36 - Math.random() * 0.2);
-        const v = (230 + Math.random() * 260) * k;
+        const a = side
+          ? Math.PI * (0.64 + this.rand() * 0.2)
+          : Math.PI * (0.36 - this.rand() * 0.2);
+        const v = (230 + this.rand() * 260) * k;
         this.add({
-          x: side ? this.vw - 6 : 6, y: this.vh - 4, vx: Math.cos(a) * v, vy: -Math.sin(a) * v, g: 190, drag: 0.9,
-          life: 3 + Math.random() * 2, kind: i % 6 === 0 ? "heart" : i % 7 === 3 ? "star" : "rect",
-          sz: 3 + ((Math.random() * 2) | 0), col: CONFETTI[(Math.random() * CONFETTI.length) | 0],
-          rot: Math.random() * 6, vr: 5 + Math.random() * 12,
+          x: side ? this.vw - 6 : 6,
+          y: this.vh - 4,
+          vx: Math.cos(a) * v,
+          vy: -Math.sin(a) * v,
+          g: 190,
+          drag: 0.9,
+          life: 3 + this.rand() * 2,
+          kind: i % 6 === 0 ? "heart" : i % 7 === 3 ? "star" : "rect",
+          sz: 3 + ((this.rand() * 2) | 0),
+          col: CONFETTI[(this.rand() * CONFETTI.length) | 0],
+          rot: this.rand() * 6,
+          vr: 5 + this.rand() * 12,
         });
       }
     }
   }
+
   private firework() {
     const { vw, vh } = this;
-    const x = vw * (0.12 + Math.random() * 0.76);
-    const y = this.L.oy + vh * (0.1 + Math.random() * 0.3);
-    const c1 = CONFETTI[(Math.random() * 6) | 0];
-    const c2 = CONFETTI[(Math.random() * 6) | 0];
+    const x = vw * (0.12 + this.rand() * 0.76);
+    const y = this.L.oy + vh * (0.1 + this.rand() * 0.26);
+    const c1 = CONFETTI[(this.rand() * 6) | 0];
+    const c2 = CONFETTI[(this.rand() * 6) | 0];
     const k = Math.max(1, vh / 360);
     const n = 44;
     for (let i = 0; i < n; i++) {
       const a = (i / n) * 6.283;
       const v = (i % 2 ? 62 : 95) * k;
       this.add({
-        x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, g: 38, drag: 1.3, life: 1.3 + Math.random() * 0.3,
-        kind: "ray", col: i % 2 ? c1 : c2, sz: 2, front: false,
+        x,
+        y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        g: 38,
+        drag: 1.3,
+        life: 1.3 + this.rand() * 0.3,
+        kind: "ray",
+        col: i % 2 ? c1 : c2,
+        sz: 2,
+        front: false,
       });
     }
     this.add({ x, y, vx: 0, vy: 0, g: 0, life: 0.4, kind: "star", sz: 3, col: "#fff", front: false });
@@ -319,16 +456,22 @@ export class Show {
   }
 
   private candleTop() {
-    return this.L.base - 150 * this.L.u;
+    return this.L.base + FLAME_TOP_Y * this.L.u;
   }
 
   private update(dt: number, t: number) {
     const L = this.L;
+
+    if (t >= T_END) this.setPhase("complete");
+    else if (t >= T_BOOM) this.setPhase("celebration");
+    else if (t >= T_LIGHT) this.setPhase("candles");
+    else this.setPhase("build");
+
     // candles being lit
     for (let i = 0; i < 7; i++) {
       if (this.crossed(T_LIGHT + i * LIGHT_GAP)) {
-        const cx = L.cx + (-36 + i * 12) * L.u;
-        this.sparkle(cx, L.base - 142 * L.u, 6);
+        const cx = L.cx + (-39 + i * 13) * L.u;
+        this.sparkle(cx, L.base + (CANDLE_BASE_Y - CANDLE_HEIGHT - 4) * L.u, 6);
       }
     }
     if (this.crossed(T_BOOM)) {
@@ -358,17 +501,27 @@ export class Show {
         this.nextRain += 1 / rate;
         const k = this.vh / 360;
         this.add({
-          x: Math.random() * this.vw, y: -6, vx: (Math.random() - 0.5) * 24, vy: (30 + Math.random() * 40) * k, g: 14,
-          drag: 0.2, life: 9, kind: Math.random() > 0.9 ? "heart" : "rect", sz: 3 + ((Math.random() * 2) | 0),
-          col: CONFETTI[(Math.random() * CONFETTI.length) | 0], rot: Math.random() * 6, vr: 3 + Math.random() * 6,
+          x: this.rand() * this.vw,
+          y: -8,
+          vx: (this.rand() - 0.5) * 32,
+          vy: (32 + this.rand() * 44) * k,
+          g: 10,
+          drag: 0.25,
+          life: 6 + this.rand() * 3,
+          kind: this.rand() > 0.8 ? "heart" : this.rand() > 0.88 ? "star" : "rect",
+          sz: 3 + ((this.rand() * 2) | 0),
+          col: CONFETTI[(this.rand() * CONFETTI.length) | 0],
+          rot: this.rand() * 6,
+          vr: 3 + this.rand() * 7,
         });
       }
-      if (t >= this.nextFw) {
+      if (t > this.nextFw) {
         this.firework();
-        this.nextFw = t + (t < T_END ? 0.9 + Math.random() * 0.7 : 2 + Math.random() * 2);
+        this.nextFw = t + (t < T_END ? 1.0 + this.rand() * 0.9 : 2.6 + this.rand() * 1.8);
       }
     }
 
+    // integrate particles
     for (const p of this.parts) {
       p.vy += p.g * dt;
       const d = Math.max(0, 1 - p.drag * dt);
@@ -390,6 +543,7 @@ export class Show {
     this.ctx.fillStyle = col;
     this.ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
   }
+
   /** rect in cake-local units (origin: plate centre, y up is negative). */
   private C(x: number, y: number, w: number, h: number, col: string, dy = 0) {
     const { cx, base, u } = this.L;
@@ -400,6 +554,7 @@ export class Show {
     this.ctx.fillStyle = col;
     this.ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
   }
+
   private spr(c: HTMLCanvasElement, x: number, y: number, scale: number, alpha = 1) {
     const w = c.width * scale;
     const h = c.height * scale;
@@ -407,6 +562,7 @@ export class Show {
     this.ctx.drawImage(c, Math.round(x - w / 2), Math.round(y - h / 2), w, h);
     this.ctx.globalAlpha = 1;
   }
+
   private disc(cx: number, cy: number, r: number, col: string) {
     this.ctx.fillStyle = col;
     for (let dy = -r; dy <= r; dy++) {
@@ -437,13 +593,18 @@ export class Show {
         for (let r = 0; r < GLYPH_H; r++)
           for (let c = 0; c < GLYPH_W; c++) {
             if (rows[r][c] !== "X") continue;
-            if (pass === 0) this.ctx.fillRect(lx + c * scale - o, ly + r * scale - o + 1, scale + 2 * o, scale + 2 * o);
-            else this.ctx.fillRect(lx + c * scale, ly + r * scale, scale, scale);
+            if (pass === 0) {
+              this.ctx.fillRect(lx + c * scale - o, ly + r * scale - o + 1, scale + 2 * o, scale + 2 * o);
+            } else {
+              this.ctx.fillRect(lx + c * scale, ly + r * scale, scale, scale);
+            }
           }
       }
-      // little highlight
+      // top highlight
       this.ctx.fillStyle = "rgba(255,255,255,.55)";
-      for (let c = 0; c < GLYPH_W; c++) if (rows[0][c] === "X") this.ctx.fillRect(lx + c * scale, ly, scale, Math.max(1, scale >> 2));
+      for (let c = 0; c < GLYPH_W; c++) {
+        if (rows[0][c] === "X") this.ctx.fillRect(lx + c * scale, ly, scale, Math.max(1, scale >> 2));
+      }
     }
   }
 
@@ -452,13 +613,13 @@ export class Show {
     ctx.imageSmoothingEnabled = false;
     ctx.globalAlpha = 1;
 
-    // brightness: the room warms up with every candle, then explodes into day
+    // brightness: warms up with each lit candle, then bursts into daytime
     let litF = 0;
     for (let i = 0; i < 7; i++) litF += clamp((t - (T_LIGHT + i * LIGHT_GAP)) / 0.5);
     let b = 0.04 + 0.26 * (litF / 7);
     b = lerp(b, 1, easeOutCubic(clamp((t - T_BOOM) / 2)));
 
-    // sky
+    // sky gradient bands
     for (let y = 0; y < vh; y += 4) {
       ctx.fillStyle = mix(
         [lerp(NIGHT_TOP[0], DAY_TOP[0], b), lerp(NIGHT_TOP[1], DAY_TOP[1], b), lerp(NIGHT_TOP[2], DAY_TOP[2], b)],
@@ -482,17 +643,17 @@ export class Show {
     }
 
     // moon -> sun
-    const mx = 40;
-    const my = L.oy + 36;
+    const mx = 34;
+    const my = L.oy + 34;
     if (b < 0.98) {
       ctx.globalAlpha = 1 - b;
-      this.disc(mx, my, 13, "#fff1b8");
+      this.disc(mx, my, 12, "#fff1b8");
       this.disc(mx + 4, my - 4, 3, "#f3dc98");
-      this.disc(mx - 5, my + 6, 2, "#f3dc98");
-      this.R(mx - 7, my - 1, 4, 1, INK);
+      this.disc(mx - 5, my + 5, 2, "#f3dc98");
+      this.R(mx - 6, my - 1, 4, 1, INK);
       this.R(mx + 2, my - 1, 4, 1, INK);
-      this.R(mx - 9, my + 2, 3, 2, "#ffb3c8");
-      this.R(mx + 6, my + 2, 3, 2, "#ffb3c8");
+      this.R(mx - 8, my + 2, 3, 2, "#ffb3c8");
+      this.R(mx + 5, my + 2, 3, 2, "#ffb3c8");
       ctx.globalAlpha = 1;
     }
     if (b > 0.3) {
@@ -500,14 +661,14 @@ export class Show {
       const spin = Math.floor(t * 2) % 2;
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * 6.283 + (spin ? 0.2 : 0);
-        this.R(mx + Math.cos(a) * 19 - 1, my + Math.sin(a) * 19 - 1, 3, 3, "#ffd166");
+        this.R(mx + Math.cos(a) * 17 - 1, my + Math.sin(a) * 17 - 1, 3, 3, "#ffd166");
       }
-      this.disc(mx, my, 13, "#ffd166");
-      this.disc(mx, my, 11, "#ffe27a");
-      this.R(mx - 6, my - 3, 2, 3, INK);
-      this.R(mx + 4, my - 3, 2, 3, INK);
-      this.R(mx - 8, my + 2, 3, 2, "#ff9fb8");
-      this.R(mx + 6, my + 2, 3, 2, "#ff9fb8");
+      this.disc(mx, my, 12, "#ffd166");
+      this.disc(mx, my, 10, "#ffe27a");
+      this.R(mx - 5, my - 3, 2, 3, INK);
+      this.R(mx + 3, my - 3, 2, 3, INK);
+      this.R(mx - 7, my + 2, 3, 2, "#ff9fb8");
+      this.R(mx + 5, my + 2, 3, 2, "#ff9fb8");
       this.R(mx - 3, my + 3, 6, 1, INK);
       this.R(mx - 4, my + 2, 1, 1, INK);
       this.R(mx + 3, my + 2, 1, 1, INK);
@@ -518,13 +679,13 @@ export class Show {
     if (b > 0.5) {
       ctx.globalAlpha = clamp((b - 0.5) * 2) * 0.95;
       const cl = [
-        [0.2, 0.2, 9],
-        [0.55, 0.3, 14],
-        [0.85, 0.16, 7],
+        [0.2, 0.22, 9],
+        [0.55, 0.32, 14],
+        [0.85, 0.18, 7],
       ];
       cl.forEach(([fx, fy, sp], i) => {
         const x = ((fx * (vw + 160) + t * sp) % (vw + 160)) - 80;
-        const y = L.oy + 40 + fy * 150 + (L.portrait ? i * 8 : 0);
+        const y = L.oy + 44 + fy * 140 + (L.portrait ? i * 8 : 0);
         this.disc(x, y, 9, "#fff");
         this.disc(x + 12, y - 5, 12, "#fff");
         this.disc(x + 26, y, 9, "#fff");
@@ -534,7 +695,7 @@ export class Show {
       ctx.globalAlpha = 1;
     }
 
-    // falling heart rain (a wink to the original ascii "matrix" heart)
+    // falling pixel heart rain
     const rainA = clamp(t / 1.2) * (1 - clamp((t - T_LIGHT) / 4)) * 0.55;
     if (rainA > 0.02) {
       const cols = Math.ceil(vw / 16);
@@ -556,14 +717,14 @@ export class Show {
       ctx.globalAlpha = 1;
     }
 
-    // ground
+    // checkered floor
     const gy = Math.round(L.base - 4);
     const c1 = mix([58, 34, 92], [255, 190, 222], b);
     const c2 = mix([46, 26, 78], [255, 226, 240], b);
     for (let x = 0; x < vw + 16; x += 16) {
       for (let y = gy, row = 0; y < vh; y += 8, row++) {
         ctx.fillStyle = (Math.floor(x / 16) + row) % 2 ? c1 : c2;
-        ctx.fillRect(x - ((row % 2) * 8), y, 16, 8);
+        ctx.fillRect(x - (row % 2) * 8, y, 16, 8);
       }
     }
 
@@ -573,24 +734,24 @@ export class Show {
     // balloons (idol portraits)
     this.drawBalloons(t);
 
-    // cake
+    // enlarged cake with portrait medallion
     this.drawCake(t);
 
     // banner
     if (t > T_BOOM + 0.3) {
       const st = T_BOOM + 0.3;
       if (L.portrait) {
-        this.text("HAPPY", L.cx, 20, 6, t, st, true);
-        this.text("BIRTHDAY", L.cx, 68, 6, t, st + 0.45, true);
+        this.text("HAPPY", L.cx, 18, 5, t, st, true);
+        this.text("BIRTHDAY", L.cx, 60, 5, t, st + 0.45, true);
       } else {
-        this.text("HAPPY BIRTHDAY", L.cx, L.oy + 10, 4, t, st, true);
+        this.text("HAPPY BIRTHDAY", L.cx, L.oy + 8, 4, t, st, true);
       }
     }
 
     // front particles
     this.drawParts(true);
 
-    // flash
+    // celebration flash
     if (this.flash > 0) {
       ctx.globalAlpha = this.flash * 0.85;
       ctx.fillStyle = "#fff";
@@ -598,8 +759,8 @@ export class Show {
       ctx.globalAlpha = 1;
     }
 
-    // replay: a single tiny icon, no words
-    if (t > T_END) this.drawReplay(t);
+    // replay icon (only outside capture mode after T_END)
+    if (t > T_END && !this.captureMode) this.drawReplay(t);
   }
 
   private drawParts(front: boolean) {
@@ -618,7 +779,6 @@ export class Show {
         if (p.sz >= 3) this.spr(tint("st", STAR, p.col), p.x, p.y, 1);
         else this.spr(tint("sp", SPARK, p.col), p.x, p.y, 1);
       } else {
-        // firework ray with a short tail
         this.R(p.x, p.y, 2, 2, p.col);
         ctx.globalAlpha = a * 0.55;
         this.R(p.x - p.vx * 0.035, p.y - p.vy * 0.035, 2, 2, p.col);
@@ -632,7 +792,7 @@ export class Show {
   private drawBalloons(t: number) {
     const L = this.L;
     const n = this.sprites.length;
-    const S = this.sprites[0]?.width ?? 104;
+    const S = L.balloonSize;
     this.balls = [];
     const order = Array.from({ length: n }, (_, i) => i);
     // centre balloons in front
@@ -643,33 +803,43 @@ export class Show {
       const p = clamp(tr / 1.0);
       const e = easeOutBack(p);
       const sp = L.spots[i];
-      const bob = p >= 1 ? Math.sin(t * 1.4 + i * 1.3) * 4 : 0;
-      const swayX = p >= 1 ? Math.sin(t * 0.9 + i * 2) * 2.5 : 0;
+      const bob = p >= 1 ? Math.sin(t * 1.4 + i * 1.3) * 3.5 : 0;
+      const swayX = p >= 1 ? Math.sin(t * 0.9 + i * 2) * 2.0 : 0;
       const w = this.wig[i];
-      const sx = this.L.cx;
+      const sx = L.cx;
       const sy = this.candleTop();
       const x = lerp(sx, sp.x, e) + swayX + Math.sin(t * 34) * w * 3;
-      const y = lerp(sy, sp.y, e) + bob - Math.sin(clamp(p) * Math.PI) * 18;
+      const y = lerp(sy, sp.y, e) + bob - Math.sin(clamp(p) * Math.PI) * 16;
       const sc = clamp(p * 2.2) * (1 + w * 0.07 * Math.sin(t * 28));
       const size = S * sc;
       this.balls[i] = { x, y, r: size / 2 };
 
-      // string
-      const ax = L.cx + (i - 3) * 9 * L.u;
-      const ay = L.base - 120 * L.u;
+      // string tied into the cake in a natural bouquet fan
+      const distFromCenter = Math.abs(i - 3);
+      const ax = L.cx + (i - 3) * 12 * L.u;
+      const ay = L.base + (CANDLE_BASE_Y + distFromCenter * 10) * L.u + 4;
       const kx = x;
       const ky = y + size / 2 + 4;
       this.ctx.fillStyle = "rgba(255,255,255,.85)";
       const steps = Math.ceil(Math.hypot(kx - ax, ky - ay) * 1.2);
       for (let k = 0; k <= steps; k++) {
         const f = k / steps;
-        const px = lerp(kx, ax, f) + Math.sin(f * Math.PI) * (6 + Math.sin(t * 1.5 + i) * 3) * (i % 2 ? 1 : -1);
+        const px =
+          lerp(kx, ax, f) +
+          Math.sin(f * Math.PI) * (5 + Math.sin(t * 1.5 + i) * 2.5) * (i % 2 ? 1 : -1);
         const py = lerp(ky, ay, f);
         this.ctx.fillRect(Math.round(px), Math.round(py), 1, 1);
       }
+
       // balloon (portrait) + knot
       const sprite = this.sprites[i];
-      this.ctx.drawImage(sprite, Math.round(x - size / 2), Math.round(y - size / 2), Math.round(size), Math.round(size));
+      this.ctx.drawImage(
+        sprite,
+        Math.round(x - size / 2),
+        Math.round(y - size / 2),
+        Math.round(size),
+        Math.round(size),
+      );
       const kc = RING[i % RING.length];
       const kyr = Math.round(y + size / 2 - 1);
       const kxr = Math.round(x);
@@ -689,23 +859,20 @@ export class Show {
     // shadow
     const plateP = clamp((t - 0.3) / 0.5);
     if (plateP <= 0) return;
-    ctx.globalAlpha = 0.18 * plateP;
-    this.C(-104, 0, 208, 4, "#000");
+    ctx.globalAlpha = 0.2 * plateP;
+    this.C(-(PLATE_W / 2) - 6, 0, PLATE_W + 12, 4, "#000");
     ctx.globalAlpha = 1;
+
     // plate
     const pd = hopDy + (1 - easeOutCubic(plateP)) * 40;
-    this.C(-99, -9, 198, 11, INK, pd);
-    this.C(-97, -7, 194, 7, "#fff6fb", pd);
-    this.C(-97, -2, 194, 2, "#f1c4da", pd);
-    this.C(-90, -6, 30, 1, "#fff", pd);
+    const halfPlate = PLATE_W / 2;
+    this.C(-halfPlate, -9, PLATE_W, 11, INK, pd);
+    this.C(-halfPlate + 2, -7, PLATE_W - 4, 7, "#fff6fb", pd);
+    this.C(-halfPlate + 2, -2, PLATE_W - 4, 2, "#f1c4da", pd);
+    this.C(-halfPlate + 10, -6, 38, 1, "#fff", pd);
 
-    const tiers = [
-      { w: 176, y0: -50, h: 44 },
-      { w: 128, y0: -88, h: 38 },
-      { w: 84, y0: -120, h: 32 },
-    ];
     const dys: number[] = [];
-    tiers.forEach((tr, k) => {
+    CAKE_TIERS.forEach((tr, k) => {
       const p = clamp((t - T_TIER[k]) / 0.75);
       if (p <= 0) {
         dys.push(NaN);
@@ -715,59 +882,81 @@ export class Show {
       dys.push(dy);
       const { w, y0, h } = tr;
       const x0 = -w / 2;
+
+      // Sponge body + outline + warm shading
       this.C(x0 - 2, y0 - 2, w + 4, h + 3, INK, dy);
       this.C(x0, y0, w, h, "#ffe3b3", dy);
-      this.C(x0 + w - 7, y0, 7, h, "#f2c58c", dy);
-      this.C(x0 + 4, y0 + 13, 2, h - 18, "#fff3d6", dy);
-      // frosting top
-      this.C(x0, y0, w, 10, "#ff8fb8", dy);
+      this.C(x0 + w - 8, y0, 8, h, "#f2c58c", dy);
+      this.C(x0 + 4, y0 + 13, 3, h - 18, "#fff3d6", dy);
+
+      // Creamy frosting top
+      const frostH = k === 2 ? 9 : 10;
+      this.C(x0, y0, w, frostH, "#ff8fb8", dy);
       this.C(x0 + 3, y0 + 2, w - 6, 2, "#ffc2da", dy);
-      // drips grow after T_FROST
+
+      // Drips grow after T_FROST
       const dp = easeOutCubic(clamp((t - T_FROST - k * 0.25) / 0.9));
       const lens = [6, 12, 7, 15, 9, 5, 13, 8, 11, 6];
       let di = 0;
       for (let x = x0; x < x0 + w - 4; x += 8, di++) {
-        const len = lens[(di + k * 3) % lens.length] * dp;
+        let maxLen = lens[(di + k * 3) % lens.length];
+        // Keep central frosting drips delicate on Tier 1 so they frame (not cover) the portrait medallion
+        if (k === 1 && x > PHOTO_FRAME.x - 8 && x < PHOTO_FRAME.x + PHOTO_FRAME.w + 2) {
+          maxLen = 2 + (di % 2);
+        }
+        // Keep top-tier central drips clear of the kawaii eyes
+        if (k === 2 && x > -30 && x < 24) {
+          maxLen = 3 + (di % 2);
+        }
+        const len = maxLen * dp;
         const dw = Math.min(6, x0 + w - 7 - x);
         if (len < 1) continue;
-        this.C(x + 1, y0 + 10, dw, len, "#ff8fb8", dy);
-        this.C(x + 2, y0 + 10 + len, Math.max(1, dw - 2), 2, "#ff8fb8", dy);
-        this.C(x + 2, y0 + 10, 1, len, "#ffc2da", dy);
+        this.C(x + 1, y0 + frostH, dw, len, "#ff8fb8", dy);
+        this.C(x + 2, y0 + frostH + len, Math.max(1, dw - 2), 2, "#ff8fb8", dy);
+        this.C(x + 2, y0 + frostH, 1, len, "#ffc2da", dy);
       }
-      // sprinkles
+
+      // Colorful sprinkles
       if (dp > 0.9) {
         const r = rng(31 + k * 7);
         const cols = ["#fff", "#7ae582", "#4cc9f0", "#ffd166", "#b388ff"];
-        for (let s = 0; s < w / 5; s++)
+        for (let s = 0; s < w / 5; s++) {
           this.C(x0 + 3 + r() * (w - 8), y0 + 4 + r() * 4, 2, 1, cols[(r() * cols.length) | 0], dy);
+        }
       }
     });
 
-    // decorations pop in after T_DECOR
+    // Decorations pop in after T_DECOR
     const dec = (delay: number) => clamp((t - T_DECOR - delay) / 0.6);
     const d0 = dys[0];
     const d1 = dys[1];
+    const d2 = dys[2];
+
+    // Tier 0: Grand HOA Ribbon + Berries
     if (!Number.isNaN(d0)) {
       const rp = dec(0);
       if (rp > 0) {
         const slide = (1 - easeOutCubic(rp)) * 60;
         const dy = d0 + slide;
         ctx.globalAlpha = rp;
-        this.C(-88, -37, 176, 28, INK, dy);
-        this.C(-88, -35, 176, 24, "#6ec6ff", dy);
-        this.C(-88, -35, 176, 3, "#a6dcff", dy);
-        this.C(-88, -14, 176, 3, "#4aa3e6", dy);
-        // polka dots
-        for (let x = -84; x < 84; x += 12) {
-          if (x > -34 && x < 28) continue;
-          this.C(x, -27, 3, 3, "#fff", dy);
-          this.C(x + 6, -20, 2, 2, "#d7efff", dy);
+        const rw = CAKE_TIERS[0].w;
+        this.C(-rw / 2, -40, rw, 30, INK, dy);
+        this.C(-rw / 2, -38, rw, 26, "#6ec6ff", dy);
+        this.C(-rw / 2, -38, rw, 3, "#a6dcff", dy);
+        this.C(-rw / 2, -15, rw, 3, "#4aa3e6", dy);
+
+        // Polka dots
+        for (let x = -rw / 2 + 5; x < rw / 2 - 5; x += 12) {
+          if (x > -38 && x < 34) continue;
+          this.C(x, -30, 3, 3, "#fff", dy);
+          this.C(x + 6, -22, 2, 2, "#d7efff", dy);
         }
-        // HOA
-        const ts = Math.max(3, Math.round(3 * u));
+
+        // Bold HOA lettering
+        const ts = Math.max(3, Math.round(3.1 * u));
         const tw = 3 * (GLYPH_W + 1) * ts - ts;
         const bx = Math.round(cx - tw / 2);
-        const by = Math.round(base + -34 * u + dy);
+        const by = Math.round(base - 36 * u + dy);
         const o = Math.max(1, Math.round(ts / 3));
         const word = ["H", "O", "A"];
         for (let pass = 0; pass < 2; pass++) {
@@ -784,71 +973,180 @@ export class Show {
                 }
           });
         }
+
+        // Bouncing flanking hearts
         const bump = Math.sin(t * 4) > 0 ? 1 : 0;
-        this.spr(tint("h", HEART, "#ff5d8f"), cx - 52 * u, base + (-24 * u) + dy - bump, Math.max(1, Math.round(u)));
-        this.spr(tint("h", HEART, "#ff5d8f"), cx + 52 * u, base + (-24 * u) + dy - bump, Math.max(1, Math.round(u)));
+        const heartScale = Math.max(1, Math.round(u));
+        this.spr(tint("h", HEART, "#ff5d8f"), cx - 58 * u, base - 25 * u + dy - bump, heartScale);
+        this.spr(tint("h", HEART, "#ff5d8f"), cx + 58 * u, base - 25 * u + dy - bump, heartScale);
         ctx.globalAlpha = 1;
       }
-      // berries on the ledge of tier 1
-      const bp = [-76, -62, 62, 76];
+
+      // Strawberries perched on the bottom tier ledge
+      const bp = [-90, -76, 76, 90];
       bp.forEach((bxl, i) => {
-        const p = dec(0.2 + i * 0.12);
+        const p = dec(0.2 + i * 0.1);
         if (p <= 0) return;
-        const by = -50 - 9 + 0;
+        const by = CAKE_TIERS[0].y0 - 4;
         const drop = -(1 - bounce(p)) * 60;
         this.spr(bake("berry", BERRY, BERRY_PAL), cx + bxl * u, base + by * u + d0 + drop, Math.max(1, Math.round(u)));
       });
     }
+
+    // Tier 1: Grand Framed Portrait Image on the enlarged cake
     if (!Number.isNaN(d1)) {
-      const fp = dec(0.5);
-      if (fp > 0) {
-        ctx.globalAlpha = fp;
-        const dy = d1;
-        const blink = t % 3.4 > 3.25;
-        // eyes
-        const eh = blink ? 1 : 6;
-        const ey = blink ? -67 : -70;
-        for (const ex of [-24, 20]) {
-          this.C(ex, ey, 4, eh, INK, dy);
-          if (!blink) this.C(ex, ey, 2, 2, "#fff", dy);
+      const pp = dec(0.18);
+      if (pp > 0) {
+        const pop = easeOutBack(pp);
+        const dy = d1 + (1 - pop) * 18;
+        ctx.globalAlpha = clamp(pp * 1.4);
+
+        const fx = PHOTO_FRAME.x;
+        const fy = PHOTO_FRAME.y;
+        const fw = PHOTO_FRAME.w;
+        const fh = PHOTO_FRAME.h;
+
+        // Soft drop shadow on sponge
+        ctx.globalAlpha = 0.24 * clamp(pp * 1.4);
+        this.C(fx + 2, fy + 3, fw, fh, INK, dy);
+        ctx.globalAlpha = clamp(pp * 1.4);
+
+        // Ornate pixel gold-and-cream photo frame
+        this.C(fx - 2, fy - 2, fw + 4, fh + 4, INK, dy);
+        this.C(fx, fy, fw, fh, "#ffd166", dy);
+        this.C(fx, fy, fw, 2, "#fff6d6", dy);
+        this.C(fx, fy, 2, fh, "#fff6d6", dy);
+        this.C(fx + fw - 2, fy, 2, fh, "#e2a43b", dy);
+        this.C(fx, fy + fh - 2, fw, 2, "#e2a43b", dy);
+
+        // Crisp inner white mat
+        this.C(fx + 3, fy + 3, fw - 6, fh - 6, "#fff8fb", dy);
+
+        // Draw the pixelated portrait crisp inside the frame
+        const px0 = Math.round(cx + PHOTO_INNER.x * u);
+        const py0 = Math.round(base + PHOTO_INNER.y * u + dy);
+        const pw = Math.round(PHOTO_INNER.w * u);
+        const ph = Math.round(PHOTO_INNER.h * u);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(this.cakePhoto, px0, py0, pw, ph);
+
+        // Corner piping pearls neatly inside the gold frame corners
+        const pearls: [number, number][] = [
+          [fx + 1, fy + 1],
+          [fx + fw - 3, fy + 1],
+          [fx + 1, fy + fh - 3],
+          [fx + fw - 3, fy + fh - 3],
+        ];
+        for (const [px, py] of pearls) {
+          this.C(px, py, 2, 2, "#fff6fb", dy);
         }
-        this.C(-37, -62, 9, 4, "#ff9fb8", dy);
-        this.C(28, -62, 9, 4, "#ff9fb8", dy);
-        this.C(-5, -63, 1, 1, INK, dy);
-        this.C(-4, -62, 3, 1, INK, dy);
-        this.C(-1, -63, 1, 1, INK, dy);
-        this.C(0, -62, 3, 1, INK, dy);
-        this.C(3, -63, 1, 1, INK, dy);
+
+        // Cute pink pixel heart topper at the top-center of the portrait frame
+        const heartScale = Math.max(1, Math.round(u * 0.9));
+        this.spr(tint("h", HEART, "#ff5d8f"), cx, base + (fy - 1) * u + dy, heartScale);
+
+        // Twinkling sparkle glint on the frame corner after celebration starts
+        if (t > T_BOOM) {
+          const glint = Math.sin(t * 5.2);
+          if (glint > 0.25) {
+            this.spr(
+              tint("sp", SPARK, "#ffffff"),
+              cx + (fx + fw - 2) * u,
+              base + (fy + 2) * u + dy,
+              Math.max(1, Math.round(u)),
+              glint,
+            );
+          }
+        }
+
+        // Lush bakery icing scallops & pixel rosebuds flanking the portrait frame on Tier 1
+        for (const side of [-1, 1]) {
+          const sx = side * 54;
+          // Delicate pink frosting swag
+          this.C(sx - 14, -76, 28, 3, "#ffc2da", dy);
+          this.C(sx - 10, -73, 20, 3, "#ff8fb8", dy);
+          this.C(sx - 5, -70, 10, 2, "#ff8fb8", dy);
+          // Cream icing pearls along the swag
+          this.C(sx - 12, -77, 2, 2, "#fff6fb", dy);
+          this.C(sx - 1, -71, 2, 2, "#fff6fb", dy);
+          this.C(sx + 10, -77, 2, 2, "#fff6fb", dy);
+          // Tiny pixel rosebud with mint leaves above swag
+          this.C(sx - 5, -86, 3, 2, "#5bd06a", dy);
+          this.C(sx + 2, -86, 3, 2, "#5bd06a", dy);
+          this.C(sx - 3, -90, 6, 5, "#ff5d8f", dy);
+          this.C(sx - 2, -89, 3, 2, "#ffc2da", dy);
+        }
+        const tier1Berries = [-62, 62];
+        tier1Berries.forEach((bxl, i) => {
+          const bp = dec(0.45 + i * 0.14);
+          if (bp <= 0) return;
+          const drop = -(1 - bounce(bp)) * 45;
+          this.spr(
+            bake("berry", BERRY, BERRY_PAL),
+            cx + bxl * u,
+            base + (CAKE_TIERS[1].y0 - 4) * u + d1 + drop,
+            Math.max(1, Math.round(u)),
+          );
+        });
+
         ctx.globalAlpha = 1;
       }
     }
 
-    // candles
-    const d2 = dys[2];
+    // Tier 2: Cute blinking kawaii face on the top tier
     if (!Number.isNaN(d2)) {
+      const fp = dec(0.5);
+      if (fp > 0) {
+        ctx.globalAlpha = fp;
+        const dy = d2;
+        const blink = t % 3.4 > 3.25;
+        const eh = blink ? 1 : 5;
+        const ey = blink ? -129 : -132;
+        for (const ex of [-20, 16]) {
+          this.C(ex, ey, 4, eh, INK, dy);
+          if (!blink) this.C(ex, ey, 2, 2, "#fff", dy);
+        }
+        this.C(-32, -125, 8, 3, "#ff9fb8", dy);
+        this.C(24, -125, 8, 3, "#ff9fb8", dy);
+        // Cute cat-style smile
+        this.C(-5, -126, 1, 1, INK, dy);
+        this.C(-4, -125, 3, 1, INK, dy);
+        this.C(-1, -126, 1, 1, INK, dy);
+        this.C(0, -125, 3, 1, INK, dy);
+        this.C(3, -126, 1, 1, INK, dy);
+        ctx.globalAlpha = 1;
+      }
+
+      // 7 Striped Birthday Candles
       for (let i = 0; i < 7; i++) {
         const rise = easeOutCubic(clamp((t - T_CANDLE - i * 0.14) / 0.5));
         if (rise <= 0) continue;
-        const x = -36 + i * 12 - 2;
-        const h = 20 * rise;
+        const x = -39 + i * 13 - 2;
+        const h = CANDLE_HEIGHT * rise;
         const col = CANDLE_COL[i];
-        this.C(x - 1, -120 - h - 1, 7, h + 2, INK, d2);
-        this.C(x, -120 - h, 5, h, col, d2);
-        for (let yy = 3; yy < h - 2; yy += 6) this.C(x, -120 - h + yy, 5, 2, "#fff", d2);
-        this.C(x + 2, -120 - h - 4, 1, 3, INK, d2);
-        // flame
+        this.C(x - 1, CANDLE_BASE_Y - h - 1, 7, h + 2, INK, d2);
+        this.C(x, CANDLE_BASE_Y - h, 5, h, col, d2);
+        for (let yy = 3; yy < h - 2; yy += 6) this.C(x, CANDLE_BASE_Y - h + yy, 5, 2, "#fff", d2);
+        this.C(x + 2, CANDLE_BASE_Y - h - 4, 1, 3, INK, d2);
+
+        // Flame
         const lit = clamp((t - (T_LIGHT + i * LIGHT_GAP)) / 0.3);
         if (lit > 0 && rise >= 1) {
           const fx = cx + (x + 2.5) * u;
-          const fy = base + (-120 - h - 9) * u + d2;
+          const fy = base + (CANDLE_BASE_Y - h - 8) * u + d2;
           const flick = Math.sin(t * 17 + i * 2);
           ctx.globalAlpha = 0.1 + 0.04 * flick;
-          this.disc(Math.round(fx), Math.round(fy), Math.round(16 * u * lit), "#ffd27a");
+          this.disc(Math.round(fx), Math.round(fy), Math.round(15 * u * lit), "#ffd27a");
           ctx.globalAlpha = 0.12;
           this.disc(Math.round(fx), Math.round(fy), Math.round(9 * u * lit), "#fff1b0");
           ctx.globalAlpha = 1;
           const fr = Math.floor(t * 9 + i) % 2 ? FLAME_A : FLAME_B;
-          this.spr(bake(fr === FLAME_A ? "fa" : "fb", fr, FLAME_PAL), fx, fy, Math.max(1, Math.round(u)) * (lit > 0.6 ? 1 : 0.6));
+          this.spr(
+            bake(fr === FLAME_A ? "fa" : "fb", fr, FLAME_PAL),
+            fx,
+            fy,
+            Math.max(1, Math.round(u)) * (lit > 0.6 ? 1 : 0.6),
+          );
         }
       }
     }
@@ -864,6 +1162,7 @@ export class Show {
     this.disc(x, y, 15, INK);
     this.disc(x, y, 13, "#ff8fb8");
     this.disc(x, y - 2, 11, "#ffb3d2");
+
     // circular arrow
     ctx.fillStyle = "#fff";
     const r = 7;
@@ -871,7 +1170,6 @@ export class Show {
       const ang = (d * Math.PI) / 180;
       ctx.fillRect(Math.round(x + Math.cos(ang) * r) - 1, Math.round(y + Math.sin(ang) * r) - 1, 2, 2);
     }
-    // arrow head at 300deg
     const ang = (300 * Math.PI) / 180;
     const hx = x + Math.cos(ang) * r;
     const hy = y + Math.sin(ang) * r;
@@ -903,7 +1201,6 @@ export class Show {
     sg.imageSmoothingEnabled = false;
     sg.drawImage(img, B, B);
     const pix = sg.getImageData(0, 0, S, S).data;
-
     const out = document.createElement("canvas");
     out.width = S;
     out.height = S;
@@ -922,7 +1219,6 @@ export class Show {
         if (d > R - 0.2) continue;
         let r: number, g: number, b: number;
         if (d > R - B) {
-          // coloured ring with a dark outer line, shine top-left, shade bottom-right
           const ang = Math.atan2(dy, dx);
           const outer = d > R - 1.2;
           const inner = d < R - B + 1.2;
