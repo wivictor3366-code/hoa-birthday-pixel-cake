@@ -14,13 +14,43 @@ npx tsx --test src/pixel/layout.test.ts
 
 # Re-make the idol pixel portraits (needs pillow):
 python3 tools/pixelate.py tools/photos src/assets
-
-# Rebuild the audio soundtrack (needs ffmpeg):
-python3 tools/build_soundtrack.py
 ```
 
-### Optional: Using your own idol song locally
-Commercial songs by Pond, Phuwin, and CORTIS are copyrighted and not redistributed in this repository. To mix your own personal audio file into the celebration drop (`T_BOOM = 28.6s`), place it at `tools/audio/idol_song.mp3` (`.wav`, `.m4a`, or `.ogg` also supported) and re-run `python3 tools/build_soundtrack.py`.
+## Auto-render video & swap in your own song
+
+Commercial songs by Pond, Phuwin, and CORTIS are copyrighted and not redistributed in this repository. Once you have a song file locally (`.mp3`, `.wav`, `.m4a`, or `.ogg`), you can mix it right into the 28.6s celebration drop:
+
+### Fast audio-only swap (~2 seconds, no re-render needed)
+Download `hoa-birthday-pixel-cake.mp4` from the latest release, then run:
+
+```sh
+python3 tools/render_video.py \
+  --remux-from hoa-birthday-pixel-cake.mp4 \
+  --song /path/to/your-song.mp3 \
+  --song-start 45 \
+  --out hoa-birthday-custom.mp4
+```
+
+### Full 1080p auto-render from scratch
+Requires `ffmpeg`/`ffprobe`, Node.js, and Python Playwright (`pip install playwright && playwright install chromium`):
+
+```sh
+python3 tools/render_video.py \
+  --song /path/to/your-song.mp3 \
+  --song-start 45 \
+  --out hoa-birthday-pixel-cake.mp4
+```
+
+Useful options:
+* `--song-start 45` — start playback inside your song at 0:45 (e.g. jump straight to the chorus)
+* `--song-vol 0.85` — adjust song volume relative to the CC0 SFX
+* `--boom 28.6` — change the celebration drop timestamp
+* Or drop a file at `tools/audio/idol_song.mp3` and omit `--song` to pick it up automatically.
+
+### Official music stores (CORTIS, Pond Naravit & Phuwin)
+* **CORTIS — *COLOR OUTSIDE THE LINES - EP*** (*GO!*, *What You Want*, *FaSHioN*, *JoyRide*, *Lullaby*): [Qobuz (Hi-Res download)](https://www.qobuz.com/us-en/interpreter/cortis/2286455) · [Apple Music / iTunes](https://music.apple.com/us/album/color-outside-the-lines-ep/1832031331)
+* **Pond Naravit & Phuwin — *Truth in the Eyes (แค่ในวันนั้น)*** (*We Are* OST): [Apple Music / iTunes](https://music.apple.com/us/album/%E0%B9%81%E0%B8%84-%E0%B9%83%E0%B8%99%E0%B8%A7-%E0%B8%99%E0%B8%99-%E0%B8%99-truth-in-the-eyes-%E0%B9%80%E0%B8%9E%E0%B8%A5%E0%B8%87%E0%B8%9B%E0%B8%A3%E0%B8%B0%E0%B8%81%E0%B8%AD%E0%B8%9A%E0%B8%8B-%E0%B8%A3-%E0%B8%AA-we-are/1793460304)
+* **Artist profiles**: [Phuwin on Apple Music](https://music.apple.com/us/artist/phuwin/1681533646) · [Pond Naravit on Apple Music](https://music.apple.com/es/artist/pond-naravit/1669144744)
 
 ## Photo credits (Wikimedia Commons, freely licensed)
 

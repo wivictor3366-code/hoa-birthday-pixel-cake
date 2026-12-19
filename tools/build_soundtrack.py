@@ -9,14 +9,18 @@ Combines:
 3. Optional drop-in personal song override: place any legally owned MP3/WAV/M4A
    at tools/audio/idol_song.mp3 to crossfade into it at T_BOOM automatically.
 
-Usage: python3 tools/build_soundtrack.py <output_wav_or_m4a>
+Usage:
+  python3 tools/build_soundtrack.py [output.m4a]
+  python3 tools/build_soundtrack.py out.m4a --song my_song.mp3 --song-start 45
 """
 
+import argparse
 import math
 import os
 import struct
 import subprocess
 import sys
+import tempfile
 import wave
 
 SR = 44100
@@ -267,113 +271,163 @@ def synth_music_bed(out_wav: str):
         wf.writeframes(raw)
 
 
-def build_final_mix(out_path: str):
-    bed_wav = "/tmp/hoa_music_bed.wav"
-    synth_music_bed(bed_wav)
-
-    # Check if user placed a personal idol song file to crossfade at T_BOOM
-    idol_song = next((p for p in IDOL_SONG_CANDIDATES if os.path.exists(p)), None)
-
-    # Collect timed CC0 SFX events: (filepath, time_sec, volume, pitch_ratio, trim_dur_or_None)
-    sfx_events = [
-        # Act 1: Wishing star chime
-        ("bell_02.ogg", 1.85, 0.35, 1.12, None),
-        ("kenney_confirmation_001.ogg", 3.30, 0.32, 1.05, None),
-        # Act 2: Plate & 3 tiers bouncing
-        ("kenney_drop_002.ogg", 4.65, 0.42, 0.90, None),
-        ("plop_01.ogg", 5.92, 0.48, 0.92, None),
-        ("plop_02.ogg", 7.52, 0.48, 1.02, None),
-        ("plop_01.ogg", 9.12, 0.48, 1.15, None),
-        # Frosting + HOA ribbon + strawberries
-        ("kenney_confirmation_001.ogg", 10.40, 0.30, 1.18, None),
-        ("kenney_confirmation_002.ogg", 12.20, 0.40, 1.00, None),
-        ("kenney_drop_003.ogg", 12.80, 0.30, 1.10, None),
-        ("kenney_drop_003.ogg", 13.00, 0.30, 1.16, None),
-        ("kenney_drop_003.ogg", 13.20, 0.30, 1.22, None),
-        ("kenney_drop_003.ogg", 13.40, 0.30, 1.28, None),
-        # Act 3: Hoa HD Portrait spotlight reveal!
-        ("bell_01.ogg", 15.55, 0.48, 1.00, None),
-        ("kenney_powerUp7.ogg", 15.70, 0.28, 1.05, None),
-        # Act 4: Candles rising + 7 musical ignitions (21.6s, gap 0.85s)
-        ("kenney_drop_002.ogg", 18.85, 0.24, 1.25, None),
-        ("kenney_drop_002.ogg", 19.45, 0.24, 1.32, None),
-    ]
-    candle_pitches = [1.0, 1.122, 1.26, 1.335, 1.498, 1.682, 1.888]
-    for i, pitch in enumerate(candle_pitches):
-        t_c = 21.6 + i * 0.85
-        sfx_events.append(("spell_fire_01.ogg", t_c, 0.20, 1.20, 0.45))
-        sfx_events.append(("bell_02.ogg", t_c + 0.03, 0.36, pitch, None))
-
-    # Act 5: GRAND BOOM (28.6s) — Confetti cannon pop, 8-bit jingle, real PD fireworks & warm applause!
-    sfx_events.extend([
-        ("bottle_pop.wav", 28.58, 0.72, 1.00, None),
-        ("jingle_nes00.ogg", 28.65, 0.32, 1.00, None),
-        ("fireworks_pop.ogg", 28.75, 0.38, 1.00, 12.0),
-        ("fireworks_applause.ogg", 29.10, 0.24, 1.00, 11.5),
-    ])
-
-    # Staggered 7 idol balloon pops + 7 multilingual speech bubble pops!
-    for i in range(7):
-        t_bal = 29.5 + i * 0.82
-        t_bub = t_bal + 1.25
-        sfx_events.append(("kenney_pepSound3.ogg", t_bal, 0.30, 0.94 + i * 0.05, None))
-        sfx_events.append(("bubble_02.ogg" if i % 2 == 0 else "bubble_01.ogg", t_bub, 0.46, 0.98 + i * 0.03, None))
-
-    # Build ffmpeg filter_complex
-    cmd = ["ffmpeg", "-y", "-i", bed_wav]
-    filters = []
-    mix_labels = ["[bed]"]
-
-    if idol_song:
-        # Crossfade bed out at 28.6s and idol song in at 28.6s
-        cmd.extend(["-i", idol_song])
-        filters.append("[0:a]afade=t=out:st=28.2:d=0.6,volume=0.95[bed]")
-        filters.append("[1:a]atrim=0:13.4,afade=t=in:st=0:d=0.4,afade=t=out:st=11.8:d=1.6,adelay=28600|28600,volume=0.72[idol]")
-        mix_labels.append("[idol]")
-        input_idx = 2
+def build_final_mix(
+    out_path: str,
+    song_path: str | None = None,
+    song_start: float = 0.0,
+    song_vol: float = 0.78,
+    boom: float = 28.6,
+    duration: float = DURATION,
+):
+    if song_path:
+        if not os.path.exists(song_path):
+            raise FileNotFoundError(f"Song file not found: {song_path}")
+        idol_song = song_path
     else:
-        filters.append("[0:a]volume=0.95[bed]")
-        input_idx = 1
+        idol_song = next((p for p in IDOL_SONG_CANDIDATES if os.path.exists(p)), None)
 
-    for fname, t_sec, vol, pitch, trim_dur in sfx_events:
-        fpath = os.path.join(SFX_DIR, fname)
-        if not os.path.exists(fpath):
-            continue
-        cmd.extend(["-i", fpath])
-        delay_ms = int(round(t_sec * 1000))
-        chain = [f"aformat=sample_fmts=fltp:sample_rates={SR}:channel_layouts=stereo"]
-        if trim_dur is not None:
-            chain.append(f"atrim=0:{trim_dur:.2f}")
-            chain.append(f"afade=t=out:st={max(0.1, trim_dur - 1.2):.2f}:d=1.2")
-        if abs(pitch - 1.0) > 0.005:
-            chain.append(f"asetrate={int(SR * pitch)}")
-            chain.append(f"aresample={SR}")
-        chain.append(f"volume={vol:.3f}")
-        chain.append(f"adelay={delay_ms}|{delay_ms}")
-        label = f"s{input_idx}"
-        filters.append(f"[{input_idx}:a]{','.join(chain)}[{label}]")
-        mix_labels.append(f"[{label}]")
-        input_idx += 1
+    duration = max(1.0, float(duration))
+    boom = max(0.0, min(duration - 0.5, float(boom)))
+    song_start = max(0.0, float(song_start))
 
-    n_mix = len(mix_labels)
-    filters.append(
-        f"{''.join(mix_labels)}amix=inputs={n_mix}:duration=first:dropout_transition=0:normalize=0,"
-        f"alimiter=limit=0.92,atrim=0:{DURATION:.2f},afade=t=out:st={DURATION - 1.2:.2f}:d=1.2[aout]"
-    )
+    with tempfile.TemporaryDirectory(prefix="hoa_audio_") as tmpdir:
+        bed_wav = os.path.join(tmpdir, "hoa_music_bed.wav")
+        synth_music_bed(bed_wav)
 
-    cmd.extend([
-        "-filter_complex", ";".join(filters),
-        "-map", "[aout]",
-        "-ar", str(SR),
-        "-ac", "2",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        out_path,
-    ])
-    subprocess.run(cmd, check=True)
-    print(f"Built soundtrack: {out_path} ({n_mix} tracks mixed)")
+        # Collect timed CC0 SFX events: (filepath, time_sec, volume, pitch_ratio, trim_dur_or_None)
+        sfx_events = [
+            # Act 1: Wishing star chime
+            ("bell_02.ogg", 1.85, 0.35, 1.12, None),
+            ("kenney_confirmation_001.ogg", 3.30, 0.32, 1.05, None),
+            # Act 2: Plate & 3 tiers bouncing
+            ("kenney_drop_002.ogg", 4.65, 0.42, 0.90, None),
+            ("plop_01.ogg", 5.92, 0.48, 0.92, None),
+            ("plop_02.ogg", 7.52, 0.48, 1.02, None),
+            ("plop_01.ogg", 9.12, 0.48, 1.15, None),
+            # Frosting + HOA ribbon + strawberries
+            ("kenney_confirmation_001.ogg", 10.40, 0.30, 1.18, None),
+            ("kenney_confirmation_002.ogg", 12.20, 0.40, 1.00, None),
+            ("kenney_drop_003.ogg", 12.80, 0.30, 1.10, None),
+            ("kenney_drop_003.ogg", 13.00, 0.30, 1.16, None),
+            ("kenney_drop_003.ogg", 13.20, 0.30, 1.22, None),
+            ("kenney_drop_003.ogg", 13.40, 0.30, 1.28, None),
+            # Act 3: Hoa HD Portrait spotlight reveal!
+            ("bell_01.ogg", 15.55, 0.48, 1.00, None),
+            ("kenney_powerUp7.ogg", 15.70, 0.28, 1.05, None),
+            # Act 4: Candles rising + 7 musical ignitions (21.6s, gap 0.85s)
+            ("kenney_drop_002.ogg", 18.85, 0.24, 1.25, None),
+            ("kenney_drop_002.ogg", 19.45, 0.24, 1.32, None),
+        ]
+        candle_pitches = [1.0, 1.122, 1.26, 1.335, 1.498, 1.682, 1.888]
+        for i, pitch in enumerate(candle_pitches):
+            t_c = 21.6 + i * 0.85
+            sfx_events.append(("spell_fire_01.ogg", t_c, 0.20, 1.20, 0.45))
+            sfx_events.append(("bell_02.ogg", t_c + 0.03, 0.36, pitch, None))
+
+        # Act 5: GRAND BOOM (28.6s) — Confetti cannon pop, 8-bit jingle, real PD fireworks & warm applause!
+        sfx_events.extend([
+            ("bottle_pop.wav", boom - 0.02, 0.72, 1.00, None),
+            ("jingle_nes00.ogg", boom + 0.05, 0.32 if not idol_song else 0.16, 1.00, None),
+            ("fireworks_pop.ogg", boom + 0.15, 0.38 if not idol_song else 0.26, 1.00, max(1.0, duration - boom)),
+            ("fireworks_applause.ogg", boom + 0.50, 0.24 if not idol_song else 0.16, 1.00, max(1.0, duration - boom - 0.4)),
+        ])
+
+        # Staggered 7 idol balloon pops + 7 multilingual speech bubble pops!
+        for i in range(7):
+            t_bal = (boom + 0.9) + i * 0.82
+            t_bub = t_bal + 1.25
+            sfx_events.append(("kenney_pepSound3.ogg", t_bal, 0.30, 0.94 + i * 0.05, None))
+            sfx_events.append(("bubble_02.ogg" if i % 2 == 0 else "bubble_01.ogg", t_bub, 0.46, 0.98 + i * 0.03, None))
+
+        # Build ffmpeg filter_complex
+        cmd = ["ffmpeg", "-y", "-i", bed_wav]
+        filters = []
+        mix_labels = ["[bed]"]
+
+        if idol_song:
+            # Crossfade music-box bed out at boom and user's personal song in from song_start
+            song_dur = max(0.5, duration - boom)
+            fade_in = min(0.45, song_dur * 0.2)
+            fade_out = min(1.6, song_dur * 0.35)
+            bed_fade_start = max(0.0, boom - 0.45)
+            delay_ms = int(round(boom * 1000))
+            cmd.extend(["-i", idol_song])
+            filters.append(f"[0:a]afade=t=out:st={bed_fade_start:.3f}:d=0.60,volume=0.95[bed]")
+            filters.append(
+                f"[1:a]aformat=sample_fmts=fltp:sample_rates={SR}:channel_layouts=stereo,"
+                f"atrim=start={song_start:.3f}:duration={song_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d={fade_in:.3f},"
+                f"afade=t=out:st={max(0.0, song_dur - fade_out):.3f}:d={fade_out:.3f},"
+                f"adelay={delay_ms}|{delay_ms},volume={song_vol:.3f}[idol]"
+            )
+            mix_labels.append("[idol]")
+            input_idx = 2
+            print(f"Using personal song: {idol_song} (start={song_start:.2f}s, drop={boom:.2f}s, vol={song_vol:.2f})")
+        else:
+            filters.append("[0:a]volume=0.95[bed]")
+            input_idx = 1
+
+        for fname, t_sec, vol, pitch, trim_dur in sfx_events:
+            if t_sec >= duration - 0.05 or t_sec < 0:
+                continue
+            fpath = os.path.join(SFX_DIR, fname)
+            if not os.path.exists(fpath):
+                continue
+            cmd.extend(["-i", fpath])
+            delay_ms = int(round(t_sec * 1000))
+            chain = [f"aformat=sample_fmts=fltp:sample_rates={SR}:channel_layouts=stereo"]
+            if trim_dur is not None:
+                chain.append(f"atrim=0:{trim_dur:.2f}")
+                chain.append(f"afade=t=out:st={max(0.1, trim_dur - 1.2):.2f}:d=1.2")
+            if abs(pitch - 1.0) > 0.005:
+                chain.append(f"asetrate={int(SR * pitch)}")
+                chain.append(f"aresample={SR}")
+            chain.append(f"volume={vol:.3f}")
+            chain.append(f"adelay={delay_ms}|{delay_ms}")
+            label = f"s{input_idx}"
+            filters.append(f"[{input_idx}:a]{','.join(chain)}[{label}]")
+            mix_labels.append(f"[{label}]")
+            input_idx += 1
+
+        n_mix = len(mix_labels)
+        out_fade = min(1.4, duration * 0.2)
+        filters.append(
+            f"{''.join(mix_labels)}amix=inputs={n_mix}:duration=first:dropout_transition=0:normalize=0,"
+            f"alimiter=limit=0.92,atrim=0:{duration:.3f},afade=t=out:st={max(0.0, duration - out_fade):.3f}:d={out_fade:.3f}[aout]"
+        )
+
+        ext = os.path.splitext(out_path)[1].lower()
+        codec_args = ["-c:a", "pcm_s16le"] if ext == ".wav" else ["-c:a", "aac", "-b:a", "192k"]
+        cmd.extend([
+            "-filter_complex", ";".join(filters),
+            "-map", "[aout]",
+            "-ar", str(SR),
+            "-ac", "2",
+            *codec_args,
+            out_path,
+        ])
+        subprocess.run(cmd, check=True)
+        print(f"Built soundtrack: {out_path} ({duration:.2f}s, {n_mix} tracks mixed)")
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Build synchronized soundtrack + CC0 SFX for Happy Birthday Hoa.")
+    parser.add_argument("output", nargs="?", default="/tmp/hoa_soundtrack.m4a", help="Output audio path (.m4a or .wav)")
+    parser.add_argument("--song", default=None, help="Optional personal song file (.mp3, .wav, .m4a, .ogg) to play from the drop")
+    parser.add_argument("--song-start", type=float, default=0.0, help="Start offset in seconds inside --song (e.g. jump to the chorus)")
+    parser.add_argument("--song-vol", type=float, default=0.78, help="Volume multiplier for --song (default: 0.78)")
+    parser.add_argument("--boom", type=float, default=28.6, help="Timestamp in seconds for the celebration drop (default: 28.6)")
+    parser.add_argument("--duration", type=float, default=DURATION, help=f"Total soundtrack duration in seconds (default: {DURATION})")
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/hoa_soundtrack.m4a"
-    build_final_mix(out)
+    args = parse_args()
+    build_final_mix(
+        out_path=args.output,
+        song_path=args.song,
+        song_start=args.song_start,
+        song_vol=args.song_vol,
+        boom=args.boom,
+        duration=args.duration,
+    )
