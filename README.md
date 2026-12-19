@@ -1,22 +1,26 @@
 # Happy Birthday Hoa 🎂 — pixel cake
 
-A single, wordless pixel-art birthday animation (React + Vite + canvas). It replaces the heart from
-[ascii-lab's *Heart Matrix*](https://github.com/sapozhkov/ascii-lab-public/tree/main/11-heart-matrix)
-with a tiered cake: the falling-glyph rain becomes falling pixel hearts, the candles light one by one
-in the dark (delayed gratification), then the whole room explodes into confetti, fireworks and
-seven idol portrait "balloons".
+A wordless birthday celebration animation (React + Vite + hybrid HD/pixel canvas) with delayed-gratification pacing, an unpixelated full-resolution cake portrait, multilingual idol birthday speech bubbles (with Vietnamese subtitles), and CC0 sound effects.
 
-* No buttons. Tap/click anywhere (or a balloon) for confetti & hearts. After the show a single tiny replay icon appears.
-* Portraits are 96×96 pixel grids (72-colour palettes) made by `tools/pixelate.py`.
+* **Hybrid HD + Pixel Canvas**: Crisp pixel-art cake, moon, fireworks, confetti, and idol balloons paired with a full-resolution unpixelated portrait of Hoa on the cake and crisp multilingual speech bubbles (Thai, English, Chinese, and Korean with small Vietnamese text underneath).
+* **Interactive**: Tap/click anywhere (or a balloon) for confetti, hearts, and CC0 sound effects. After the show a single tiny replay icon appears.
+* **Custom Soundtrack & CC0 SFX**: `tools/build_soundtrack.py` mixes 22 verified CC0/Public Domain sound effects with a music-box-to-pop birthday soundtrack.
 
 ```sh
 npm install && npm run dev
-# re-make the portraits (needs pillow):
+
+# Run layout unit tests:
+npx tsx --test src/pixel/layout.test.ts
+
+# Re-make the idol pixel portraits (needs pillow):
 python3 tools/pixelate.py tools/photos src/assets
+
+# Rebuild the audio soundtrack (needs ffmpeg):
+python3 tools/build_soundtrack.py
 ```
 
-To add more people (e.g. new balloons), drop a photo into `tools/photos`, add a crop entry in
-`tools/pixelate.py`, import the PNG in `src/App.tsx` and extend the layout spots in `src/pixel/show.ts`.
+### Optional: Using your own idol song locally
+Commercial songs by Pond, Phuwin, and CORTIS are copyrighted and not redistributed in this repository. To mix your own personal audio file into the celebration drop (`T_BOOM = 28.6s`), place it at `tools/audio/idol_song.mp3` (`.wav`, `.m4a`, or `.ogg` also supported) and re-run `python3 tools/build_soundtrack.py`.
 
 ## Photo credits (Wikimedia Commons, freely licensed)
 
@@ -29,5 +33,11 @@ To add more people (e.g. new balloons), drop a photo into `tools/photos`, add a 
 | Keonho (CORTIS) | `Cortis Keonho at TikTok Awards Korea.jpg` | CC BY 4.0 |
 | Juhoon (CORTIS) | `JUHOON of CORTIS at Cultwo Show in 20250914.png` | CC BY 3.0 |
 | Seonghyeon (CORTIS) | `SEONGHYEON of CORTIS at Cultwo Show in 20250914.png` | CC BY 3.0 |
+
+## Audio SFX credits (CC0 / Public Domain)
+
+* **Kenney** — *Interface Sounds* & *Digital Audio* packs (CC0 1.0 Public Domain)
+* **CC0-Public-Domain-Sounds** (`lavenderdotpet`) — bells, bubbles, plops, bottle pop, fire whoosh, and chiptune jingles (CC0 1.0 Public Domain)
+* **Wikimedia Commons** — *Fireworks & Applause* and *Fireworks Pop* (Public Domain)
 
 Pixel versions are derivative works under the same licenses. Fan project, not affiliated with the artists.

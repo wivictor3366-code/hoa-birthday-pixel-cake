@@ -7,7 +7,7 @@ import james from "./assets/james.png";
 import juhoon from "./assets/juhoon.png";
 import seonghyeon from "./assets/seonghyeon.png";
 import keonho from "./assets/keonho.png";
-import cakePhoto from "./assets/cake_photo.png";
+import hoaPhotoHd from "./assets/hoa_photo_hd.png";
 
 // Release order of the idol portrait balloons
 const PORTRAITS = [pond, phuwin, martin, james, juhoon, seonghyeon, keonho];
@@ -26,7 +26,8 @@ export default function App() {
   useEffect(() => {
     let show: Show | null = null;
     let dead = false;
-    Promise.all([...PORTRAITS.map(load), load(cakePhoto)]).then((imgs) => {
+    const fontsReady = document.fonts ? document.fonts.ready.catch(() => {}) : Promise.resolve();
+    Promise.all([Promise.all([...PORTRAITS.map(load), load(hoaPhotoHd)]), fontsReady]).then(([imgs]) => {
       if (dead || !ref.current) return;
       const featuredCakeImg = imgs[imgs.length - 1];
       const balloonImgs = imgs.slice(0, PORTRAITS.length);
@@ -44,7 +45,7 @@ export default function App() {
       <canvas
         ref={ref}
         data-testid="birthday-canvas"
-        aria-label="Animated pixel-art birthday cake for Hoa with portrait medallion and idol balloons. Click or tap for confetti and hearts."
+        aria-label="Animated pixel-art birthday cake for Hoa with crisp portrait, idol balloons, and multilingual birthday wishes. Click or tap for confetti, hearts, and sound."
         className="fixed inset-0 block h-full w-full cursor-pointer touch-none select-none bg-[#110a2e]"
       />
     </main>
